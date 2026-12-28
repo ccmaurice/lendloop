@@ -1,0 +1,92 @@
+{
+  "name": "LendLoop - 01 Request & Status Notifications",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop-loan-events",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Convex Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [220, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst item = $input.first();\nconst headers = item.json.headers || {};\nconst raw = JSON.stringify(item.json.body || {});\nconst secret = $env.LENDLOOP_WEBHOOK_SECRET || '';\nconst ts = headers['x-lendloop-timestamp'] || headers['X-LendLoop-Timestamp'] || '';\nconst sig = headers['x-lendloop-signature'] || headers['X-LendLoop-Signature'] || '';\n\nif (!secret || !ts || !sig) {\n  throw new Error('Missing HMAC security headers or secret');\n}\nconst age = Math.abs(Math.floor(Date.now() / 1000) - Number(ts));\nif (!Number.isFinite(age) || age > 300) {\n  throw new Error('Expired webhook timestamp');\n}\nconst expected = 'sha256=' + crypto.createHmac('sha256', secret).update(`${ts}.${raw}`).digest('hex');\nif (expected.length !== sig.length || !crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(sig))) {\n  throw new Error('Invalid HMAC-SHA256 webhook signature');\n}\nconst data = item.json.body;\nreturn [{\n  json: {\n    eventId: data.eventId,\n    loanId: data.loanId,\n    toolName: data.toolName,\n    status: data.status,\n    recipientName: data.recipientName,\n    recipientEmail: data.recipientEmail,\n    startDate: data.startDate,\n    endDate: data.endDate,\n    subject: `[LendLoop] ${data.toolName} request is now ${data.status}`,\n    message: `Hi ${data.recipientName}, your tool loan for \"${data.toolName}\" (${data.startDate} to ${data.endDate}) is now ${data.status}.`\n  }\n}];"
+      },
+      "id": "verify-hmac",
+      "name": "Verify HMAC-SHA256 & Minimize Fields",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [470, 300]
+    },
+    {
+      "parameters": {
+        "fromEmail": "notifications@lendloop.local",
+        "toEmail": "={{ $json.recipientEmail }}",
+        "subject": "={{ $json.subject }}",
+        "text": "={{ $json.message }}",
+        "options": {}
+      },
+      "id": "send-notification",
+      "name": "Send Notification Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [720, 240],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "credentials": {
+        "smtp": {
+          "id": "lendloop-smtp-cred",
+          "name": "LendLoop SMTP Credential"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"ok\": true, \"eventId\": $json.eventId } }}",
+        "options": { "responseCode": 200 }
+      },
+      "id": "respond-ok",
+      "name": "Respond 200 OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [980, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "const err = $input.first().json;\nconsole.error('[LendLoop Request Notification Error]', JSON.stringify(err));\nreturn [{ json: { errorLogged: true, detail: err.error || 'Delivery failed after 3 retries' } }];"
+      },
+      "id": "error-capture",
+      "name": "Log Visible Delivery Failure",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [980, 380]
+    }
+  ],
+  "connections": {
+    "Convex Webhook Trigger": {
+      "main": [[{ "node": "Verify HMAC-SHA256 & Minimize Fields", "type": "main", "index": 0 }]]
+    },
+    "Verify HMAC-SHA256 & Minimize Fields": {
+      "main": [[{ "node": "Send Notification Email", "type": "main", "index": 0 }]]
+    },
+    "Send Notification Email": {
+      "main": [
+        [{ "node": "Respond 200 OK", "type": "main", "index": 0 }],
+        [{ "node": "Log Visible Delivery Failure", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "LendLoop - 03 Global Error Workflow"
+  }
+}
